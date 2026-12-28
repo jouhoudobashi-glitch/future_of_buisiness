@@ -1,116 +1,21 @@
 'use strict';
-(() => {
-const $=id=>document.getElementById(id),cfg=window.MANGA_CONFIG, count=cfg.pages;
-const local=location.protocol==='file:' && Array.isArray(window.LOCAL_PREVIEW_PAGES) && window.LOCAL_PREVIEW_PAGES.length===count;
-const ready=/^https:\/\/[a-zA-Z0-9.-]+$/.test(cfg.supabaseUrl)&&!!cfg.publishableKey;
-let token=null,member=null,expiryTimer=null,expiresAt=0,current=1,generation=0,scrollObserver=null,urls=new Map(),readerOpen=false,scrollFrame=0;
-const show=(id,val)=>$(id).hidden=!val;
-const status=(id,msg)=>$(id).textContent=msg;
-const display=(name)=>{for(const id of ['login','library','reader'])show(id,id===name);};
-const key=()=> 'manga-progress-ep01-'+(local?'local':member||'unknown');
-function getProgress(){try{const n=Number(localStorage.getItem(key()));return n>=1&&n<=count?n:1}catch{return 1}}
-function saveProgress(n){try{localStorage.setItem(key(),String(n))}catch{}}
-function clearImages(){for(const u of urls.values()) URL.revokeObjectURL(u);urls.clear();$('cover').removeAttribute('src');$('scrollView').replaceChildren();stopReader();}
-async function api(path, options={}){const headers={apikey:cfg.publishableKey,...options.headers};if(token)headers['x-manga-session']=token;const r=await fetch(cfg.supabaseUrl+'/functions/v1/manga'+path,{...options,headers,cache:'no-store',credentials:'omit',redirect:'error'});if(!r.ok){const e=new Error('アクセスできません。');e.status=r.status;throw e}return r;}
-async function pageURL(n){
- if(local)return window.LOCAL_PREVIEW_PAGES[n-1];
- if(!token||!member||Date.now()>=expiresAt){const e=new Error('ログインが必要です。');e.status=401;throw e}
- if(urls.has(n))return urls.get(n);
- const requestToken=token;const file=String(n).padStart(3,'0')+'.webp';
- const r=await api('/page/'+encodeURIComponent(cfg.episode)+'/'+file);
- const b=await r.blob();
- if(token!==requestToken||!member)throw new Error('ログインが必要です。');
- const u=URL.createObjectURL(b);if(urls.has(n)){URL.revokeObjectURL(u);return urls.get(n)}urls.set(n,u);return u;
-}
-async function openLibrary(){
- generation++;readerOpen=false;stopReader();
- display('library');const n=getProgress();$('read').textContent=n>1?'続きを読む（'+n+'ページ）':'第1話を読む';show('restart',n>1);show('logout',!local);
- try{const u=await pageURL(1);if(local||member)$('cover').src=u}catch(e){if(!local)signOut('閲覧権限がありません。管理者にお問い合わせください。')}
-}
-function signOut(msg='ログアウトしました。'){if(expiryTimer)clearTimeout(expiryTimer);expiryTimer=null;expiresAt=0;token=null;member=null;readerOpen=false;generation++;clearImages();show('logout',false);display('login');$('password').value='';status('loginStatus',msg)}
-$('passwordForm').addEventListener('submit',async e=>{e.preventDefault();if(!ready){status('loginStatus','現在は公開準備中です。管理者による認証設定が必要です。');return}
- const b=e.submitter;b.disabled=true;status('loginStatus','確認中…');try{const r=await api('/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:$('password').value})});const s=await r.json();if(!s.session)throw Error();token=s.session;member='shared';expiresAt=Date.now()+Math.min(7200,Number(s.expires_in)||7200)*1000;expiryTimer=setTimeout(()=>signOut('閲覧期限が切れました。もう一度ログインしてください。'),Math.max(0,expiresAt-Date.now()));$('password').value='';await openLibrary();}catch(e){signOut(e.status===429?'認証回数の上限です。しばらく待ってからお試しください。':'パスワードを確認してください。')}finally{b.disabled=false}});
-$('logout').onclick=()=>signOut();
-function stopReader(){
- if(scrollObserver)scrollObserver.disconnect();
- scrollObserver=null;
- if(scrollFrame)cancelAnimationFrame(scrollFrame);
- scrollFrame=0;
- show('picker',false);
- $('pageNumber').setAttribute('aria-expanded','false');
-}
-function updateControls(){
- $('pageNumber').textContent=current+' / '+count+' ページ';
- $('progressFill').style.width=(100*current/count)+'%';
- if($('picker').hidden){$('jump').value=current;$('jumpValue').textContent=current}
- saveProgress(current);
-}
-function updateFromScroll(){
- scrollFrame=0;
- if(!readerOpen)return;
- const figures=$('scrollView').children;
- const line=$('readerToolbar').getBoundingClientRect().bottom+2;
- let n=1;
- if(window.scrollY+window.innerHeight>=document.documentElement.scrollHeight-3)n=count;
- else for(const f of figures){if(f.getBoundingClientRect().top>line)break;n=Number(f.dataset.n)}
- if(n!==current){current=n;updateControls()}
-}
-function scheduleProgress(){if(readerOpen&&!scrollFrame)scrollFrame=requestAnimationFrame(updateFromScroll)}
-window.addEventListener('scroll',scheduleProgress,{passive:true});
-window.addEventListener('resize',scheduleProgress);
-async function loadFigure(f,g){
- if(!readerOpen||g!==generation||f.dataset.state==='loading'||f.dataset.state==='loaded')return;
- const n=Number(f.dataset.n),img=f.querySelector('img'),retry=f.querySelector('button'),msg=f.querySelector('.page-message');
- f.dataset.state='loading';retry.hidden=true;msg.hidden=false;msg.textContent='読み込み中…';
- try{
-  const u=await pageURL(n);
-  if(!readerOpen||g!==generation||!f.isConnected)return;
-  img.src=u;f.dataset.state='loaded';msg.hidden=true;
- }catch(e){
-  if(!readerOpen||g!==generation||!f.isConnected)return;
-  if(e.status===401||e.status===403){signOut('閲覧期限が切れました。もう一度ログインしてください。');return}
-  f.dataset.state='error';msg.textContent='ページを取得できませんでした。';retry.hidden=false;
- }
-}
-function openReader(n){
- if(!local&&!member)return;
- stopReader();
- const g=++generation;readerOpen=true;display('reader');status('readerStatus','');
- $('jump').max=count;
- const area=$('scrollView');area.replaceChildren();
- scrollObserver=new IntersectionObserver(entries=>{
-  if(g!==generation||!readerOpen)return;
-  for(const entry of entries){if(entry.isIntersecting){scrollObserver.unobserve(entry.target);loadFigure(entry.target,g)}}
- },{rootMargin:'600px'});
- for(let i=1;i<=count;i++){
-  const f=document.createElement('figure');f.dataset.n=i;f.dataset.state='idle';
-  const img=document.createElement('img');img.alt='第1話 '+i+'ページ';img.draggable=false;
-  const msg=document.createElement('span');msg.className='page-message';msg.textContent='読み込み待ち…';
-  const retry=document.createElement('button');retry.className='page-retry gold';retry.textContent='再読み込み';retry.hidden=true;
-  retry.onclick=()=>loadFigure(f,g);
-  const cap=document.createElement('figcaption');cap.textContent=i+' / '+count;
-  f.append(img,msg,retry,cap);area.append(f);scrollObserver.observe(f);
- }
- move(n);
-}
-function move(n){
- if(!readerOpen)return;
- current=Math.max(1,Math.min(count,Math.trunc(Number(n))||1));
- const target=$('scrollView').children[current-1];
- if(!target)return;
- updateControls();
- const offset=$('readerToolbar').getBoundingClientRect().height;
- window.scrollTo({top:window.scrollY+target.getBoundingClientRect().top-offset,behavior:'instant'});
- loadFigure(target,generation);
- scheduleProgress();
-}
-$('read').onclick=()=>openReader(getProgress());$('episode1').onclick=()=>openReader(getProgress());$('restart').onclick=()=>openReader(1);$('closeReader').onclick=openLibrary;$('endHome').onclick=openLibrary;$('brand').onclick=e=>{e.preventDefault();if(local||member)openLibrary()};
-$('pageNumber').onclick=()=>{
- const opening=$('picker').hidden;
- if(opening){$('jump').value=current;$('jumpValue').textContent=current}
- show('picker',opening);$('pageNumber').setAttribute('aria-expanded',String(opening));
-};
-$('jump').oninput=()=>{$('jumpValue').textContent=$('jump').value};
-$('go').onclick=()=>{const n=+$('jump').value;show('picker',false);$('pageNumber').setAttribute('aria-expanded','false');move(n)};
-if(local){show('demoNotice',true);openLibrary()}else{display('login');if(!ready)status('loginStatus','現在は公開準備中です。招待認証の設定後に閲覧できます。')}
+(()=>{
+const $=id=>document.getElementById(id),cfg=window.MANGA_CONFIG,counts={ep01:25,ep02:45,ep03:42,ep04:26};
+let ep='ep01',token=null,expires=0,timer,observer,generation=0,current=1,opened=false,urls=new Map();
+const local=location.protocol==='file:'&&Array.isArray(window.LOCAL_PREVIEW_PAGES)&&window.LOCAL_PREVIEW_PAGES.length===25;
+const show=(id,v)=>$(id).hidden=!v, display=name=>['login','library','reader'].forEach(id=>show(id,id===name));
+const key=()=> 'manga-progress-'+ep+'-'+(local?'local':'shared');
+function progress(){try{return Math.max(1,Math.min(counts[ep],Number(localStorage.getItem(key()))||1))}catch{return 1}}
+async function api(path,options={}){const headers={apikey:cfg.publishableKey,...options.headers};if(token)headers['x-manga-session']=token;const r=await fetch(cfg.supabaseUrl+'/functions/v1/manga'+path,{...options,headers,cache:'no-store',credentials:'omit',redirect:'error'});if(!r.ok){const e=Error('HTTP '+r.status);e.status=r.status;throw e}return r}
+async function page(n,episode=ep){if(local&&episode==='ep01')return window.LOCAL_PREVIEW_PAGES[n-1];if(!token||Date.now()>=expires)throw Object.assign(Error('Login required'),{status:401});const k=episode+'/'+n,t=token;if(urls.has(k))return urls.get(k);const file=(['ep02','ep04'].includes(episode)?'p'+String(n).padStart(2,'0'):String(n).padStart(3,'0'))+'.webp';const b=await (await api('/page/'+episode+'/'+file)).blob();if(t!==token||!token)throw Error('Session changed');if(urls.has(k))return urls.get(k);const u=URL.createObjectURL(b);urls.set(k,u);return u}
+function stop(){opened=false;generation++;observer?.disconnect();show('picker',false);$('pageNumber').setAttribute('aria-expanded','false')}
+function logout(msg='ログアウトしました。'){stop();clearTimeout(timer);token=null;expires=0;for(const u of urls.values())URL.revokeObjectURL(u);urls.clear();$('cover').removeAttribute('src');$('scrollView').replaceChildren();show('logout',false);display('login');$('password').value='';$('loginStatus').textContent=msg}
+async function library(){stop();ep='ep01';display('library');window.scrollTo(0,0);const n=progress();$('read').textContent=n>1?'続きを読む（'+n+'ページ）':'第1話を読む';show('restart',n>1);show('logout',!local);const g=generation;try{const u=await page(1);if(g===generation&&(local||token))$('cover').src=u}catch(e){if(g===generation&&!local)logout('閲覧権限がありません。管理者にお問い合わせください。')}}
+$('passwordForm').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;$('loginStatus').textContent='確認中…';try{if(!/^https:\/\/[a-zA-Z0-9.-]+$/.test(cfg.supabaseUrl)||!cfg.publishableKey)throw Error('Config');const s=await(await api('/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:$('password').value})})).json();if(!s.session)throw Error('Login');token=s.session;expires=Date.now()+Math.min(7200,Number(s.expires_in)||7200)*1000;timer=setTimeout(()=>logout('閲覧期限が切れました。'),Math.max(0,expires-Date.now()));$('password').value='';await library()}catch(e){logout(e.status===429?'認証回数の上限です。':'パスワードまたは接続設定を確認してください。')}finally{b.disabled=false}};
+function controls(){const count=counts[ep];$('pageNumber').textContent=current+' / '+count+' ページ';$('progressFill').style.width=100*current/count+'%';if($('picker').hidden){$('jump').value=current;$('jumpValue').textContent=current}try{localStorage.setItem(key(),String(current))}catch{}}
+async function load(f,g,episode){if(!opened||g!==generation||['loading','loaded'].includes(f.dataset.state))return;const msg=f.querySelector('.page-message'),retry=f.querySelector('button');f.dataset.state='loading';retry.hidden=true;msg.hidden=false;msg.textContent='読み込み中…';try{const u=await page(Number(f.dataset.n),episode);if(g!==generation||!opened)return;f.querySelector('img').src=u;f.dataset.state='loaded';msg.hidden=true}catch(e){if(g!==generation||!opened)return;if(e.status===401||e.status===403){logout('閲覧期限または閲覧権限を確認してください。');return}f.dataset.state='error';msg.textContent='ページを取得できませんでした。';retry.hidden=false}}
+function move(n){if(!opened)return;current=Math.max(1,Math.min(counts[ep],Math.trunc(Number(n))||1));const f=$('scrollView').children[current-1];controls();window.scrollTo({top:window.scrollY+f.getBoundingClientRect().top-$('readerToolbar').getBoundingClientRect().height,behavior:'instant'});load(f,generation,ep)}
+function reader(episode,n){if(!token&&!local||local&&episode!=='ep01')return;stop();ep=episode;opened=true;const g=generation,count=counts[ep],label='第'+Number(ep.slice(2))+'話';display('reader');$('readerEpisode').textContent=label+'・'+(ep==='ep01'?'第2稿':'初稿');$('end').querySelector('h2').textContent=label+' 完';$('end').querySelector('p').textContent=ep==='ep04'?'ご覧いただきありがとうございます。':'次の話は作品一覧からお読みください。';$('jump').max=count;const area=$('scrollView');area.replaceChildren();observer=new IntersectionObserver(entries=>{for(const e of entries)if(e.isIntersecting){observer?.unobserve(e.target);load(e.target,g,episode)}},{rootMargin:'600px'});for(let i=1;i<=count;i++){const f=document.createElement('figure');f.dataset.n=i;f.dataset.state='idle';const img=document.createElement('img');img.alt=label+' '+i+'ページ';img.draggable=false;const msg=document.createElement('span');msg.className='page-message';msg.textContent='読み込み待ち…';const retry=document.createElement('button');retry.className='page-retry gold';retry.textContent='再読み込み';retry.hidden=true;retry.onclick=()=>load(f,g,episode);const cap=document.createElement('figcaption');cap.textContent=i+' / '+count;f.append(img,msg,retry,cap);area.append(f);observer.observe(f)}move(n||progress())}
+let frame=0;function scroll(){if(!opened||frame)return;frame=requestAnimationFrame(()=>{frame=0;if(!opened)return;let n=1;const line=$('readerToolbar').getBoundingClientRect().bottom+2;for(const f of $('scrollView').children){if(f.getBoundingClientRect().top>line)break;n=Number(f.dataset.n)}if(window.scrollY+window.innerHeight>=document.documentElement.scrollHeight-3)n=counts[ep];if(n!==current){current=n;controls()}})}window.addEventListener('scroll',scroll,{passive:true});window.addEventListener('resize',scroll);
+$('logout').onclick=()=>logout();$('read').onclick=()=>reader('ep01');$('restart').onclick=()=>reader('ep01',1);for(let i=1;i<=4;i++)$('episode'+i).onclick=()=>reader('ep0'+i);$('closeReader').onclick=library;$('endHome').onclick=library;$('brand').onclick=e=>{e.preventDefault();if(token||local)library()};$('pageNumber').onclick=()=>{const v=$('picker').hidden;if(v){$('jump').value=current;$('jumpValue').textContent=current}show('picker',v);$('pageNumber').setAttribute('aria-expanded',String(v))};$('jump').oninput=()=>$('jumpValue').textContent=$('jump').value;$('go').onclick=()=>{const n=+$('jump').value;show('picker',false);$('pageNumber').setAttribute('aria-expanded','false');move(n)};if(local){show('demoNotice',true);for(let i=2;i<=4;i++)$('episode'+i).disabled=true;library()}else display('login');
 })();
